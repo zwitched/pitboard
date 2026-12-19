@@ -10,7 +10,7 @@ from google.protobuf.descriptor_pb2 import FileDescriptorProto, FileDescriptorSe
 from google.protobuf.descriptor_pool import DescriptorPool
 from google.protobuf.message_factory import GetMessageClass
 
-from pitboard.paths import synthetic_desc_path
+from pitboard.paths import official_desc_path, synthetic_desc_path
 
 SERVICE_NAME = "sc.game.telemetry.v1.GameTelemetryService"
 _WELL_KNOWN = None
@@ -146,3 +146,7 @@ def load_schema(path: Path, *, source: str) -> LoadedSchema:
 
 def load_synthetic() -> LoadedSchema:
     return load_schema(synthetic_desc_path(), source="synthetic")
+
+
+def load_official() -> LoadedSchema:
+    return load_schema(official_desc_path(), source="official")

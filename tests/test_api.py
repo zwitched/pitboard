@@ -129,7 +129,9 @@ def test_mfd_assets_are_versioned_and_served(tmp_path: Path):
         assert 'data-tab="mfd"' in page.text
         assert 'id="panel-mfd"' in page.text
         for asset in ("styles.css", "app.js", "mfd.css", "mfd.js"):
-            assert f"/static/{asset}?v=4" in page.text
-            served = client.get(f"/static/{asset}?v=4")
+            assert f"/static/{asset}?v=5" in page.text
+            served = client.get(f"/static/{asset}?v=5")
             assert served.status_code == 200
-        assert "v=3" not in page.text
+        assert "v=4" not in page.text
+        assert 'id="set-passphrase"' in page.text
+        assert "no authentication" not in page.text.lower()

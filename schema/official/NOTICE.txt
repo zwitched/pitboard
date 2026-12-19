@@ -1,0 +1,24 @@
+Official Star Citizen Alpha 5.0.0 telemetry schema
+=================================================
+
+Pitboard bundles the Protocol Buffers files from CIG's Star Citizen SDK
+(https://github.com/cig-oss/starcitizen-sdk, branch main, schema
+sc.game.telemetry.v1, crates 0.2.0):
+
+  crates/sc-telemetry-proto/proto/sc/game/telemetry/v1/api.proto
+  crates/sc-telemetry-proto/proto/sc/game/telemetry/v1/types.proto
+
+telemetry.desc is a compiled FileDescriptorSet of those two files. The
+.proto text is unchanged from the SDK copy used for this board.
+
+These files are covered by the Star Citizen Developer Terms and Licence
+in licenses/STAR-CITIZEN-SDK-LICENSE.txt. Include that licence with every
+copy. Pitboard is an unofficial, non-commercial community tool. It is not
+affiliated with, endorsed by, or supported by Cloud Imperium Games or
+Roberts Space Industries.
+
+Field mappings on the dashboard follow the public 5.0.0 frame layout and
+the SDK field catalog (crates/sc-field-catalog/fields.toml), including
+Availability.active versus Availability.enabled, inverted ifcs_coupled
+for Decoupled, shield face order Front/Back/Left/Right, and the derived
+AllPowerOn / light amplification readouts.

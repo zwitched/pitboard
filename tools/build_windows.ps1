@@ -18,6 +18,7 @@ if (-not (Test-Path ".\.venv\Scripts\python.exe")) {
     --console `
     --add-data "web;web" `
     --add-data "schema\synthetic;schema\synthetic" `
+    --add-data "schema\official;schema\official" `
     --collect-all grpc `
     --collect-all google `
     --collect-submodules pitboard `

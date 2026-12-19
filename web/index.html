@@ -7,8 +7,8 @@
   <meta name="theme-color" content="#07090d">
   <title>Pitboard</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/mfd.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <link rel="stylesheet" href="/static/mfd.css?v=5">
 </head>
 <body data-link="idle">
   <header class="top">
@@ -36,28 +36,29 @@
   <section id="guide" class="guide">
     <div id="guide-offline">
       <h2>Waiting for Star Citizen</h2>
-      <p id="guide-offline-detail">The game’s telemetry port is closed until you enable it and spawn your character.</p>
+      <p id="guide-offline-detail">The game’s telemetry port is closed until you enable it, set a passphrase, and spawn your character.</p>
       <div class="steps">
         <article>
-          <h3>4.10.3 LIVE</h3>
-          <p>Close the game and the RSI Launcher, including its tray icon. In PowerShell:</p>
-          <pre>setx GRPC_CLIENT_SERVER_ENABLED true</pre>
-          <p>Start the launcher after that, then the game. The launcher only passes the variable on if it was opened afterwards. To turn it off later:</p>
-          <pre>[Environment]::SetEnvironmentVariable("GRPC_CLIENT_SERVER_ENABLED", $null, "User")</pre>
+          <h3>Star Citizen 5.0.0</h3>
+          <p>In the game, open <strong>Options &gt; Comms, FOIP, VR &amp; Head Tracking</strong>. Set <strong>Game Telemetry</strong> to Yes. Turn on <strong>Game Telemetry Actions</strong> if you want Pitboard to send commands. Copy <strong>Game Telemetry Passphrase</strong> and paste it in Settings on this PC.</p>
+          <p>Or add this to <code>user.cfg</code> in the channel folder:</p>
+          <pre>server.game.telemetry.enabled=1
+server.game.telemetry.trigger.actions.enabled=1</pre>
+          <p>Every gRPC call needs <code>authorization: Bearer</code> plus that passphrase. If you click Regenerate in-game, paste the new passphrase here.</p>
         </article>
         <article>
-          <h3>5.0 PTU</h3>
-          <p>Add one line to <code>user.cfg</code> in that channel’s folder, for example <code>C:\Program Files\Roberts Space Industries\StarCitizen\PTU\user.cfg</code>.</p>
-          <pre>server.game.telemetry.enabled=1</pre>
-          <p>After launch, <code>Game.log</code> in the same folder should mention <code>GameTelemetryService</code> and <code>127.0.0.1:2942</code>. The stream starts once your character has spawned. Commands such as emotes and ship toggles exist on this build; 4.10.3 LIVE is display only.</p>
+          <h3>Older 4.10.3 LIVE</h3>
+          <p>This board now defaults to the official 5.0.0 schema. 4.10.3 used a different layout and had no passphrase. Prefer 5.0.0. To click around without the game, run <code>python -m pitboard --mock</code>.</p>
         </article>
       </div>
     </div>
     <div id="guide-schema" hidden>
-      <h2>Schema not extracted yet</h2>
-      <p>Pitboard will not guess the game’s protobuf layout. Star Citizen embeds it in <code>StarCitizen.exe</code>. From this folder, in PowerShell:</p>
-      <pre>python tools\extract_proto.py --exe "C:\Program Files\Roberts Space Industries\StarCitizen\LIVE\Bin64\StarCitizen.exe"</pre>
-      <p>That writes <code>schema\extracted\</code>, which stays on this machine and is not committed. Then start Pitboard again. To click around first, use <code>python -m pitboard --mock</code>.</p>
+      <h2>Schema not loaded</h2>
+      <p>Pitboard ships the official 5.0.0 <code>sc.game.telemetry.v1</code> schema. If this message is showing, that file is missing from the install. You can still point at another descriptor with <code>--schema</code> or <code>PITBOARD_SCHEMA</code>. Practice mode is <code>python -m pitboard --mock</code>.</p>
+    </div>
+    <div id="guide-passphrase" hidden>
+      <h2>Passphrase needed</h2>
+      <p id="guide-passphrase-detail">Copy Game Telemetry Passphrase from Options &gt; Comms, FOIP, VR &amp; Head Tracking, then paste it in Settings on this PC.</p>
     </div>
     <div id="guide-refused" hidden>
       <h2>Practice schema refused</h2>
@@ -86,7 +87,7 @@
   </main>
 
   <footer class="foot">
-    Unofficial. Not affiliated with Cloud Imperium Games. The game’s own telemetry port is local and has no authentication. Pitboard stays on this computer unless you turn LAN access on.
+    Unofficial. Not affiliated with Cloud Imperium Games. Star Citizen 5.0.0 telemetry requires the Game Telemetry Passphrase. The connection is not encrypted. Pitboard stays on this computer unless you turn LAN access on. Bundled SDK proto files are under the Star Citizen Developer Terms and Licence.
   </footer>
 
   <dialog id="settings">
@@ -95,6 +96,16 @@
         <h2>Settings</h2>
         <p id="settings-scope">These switches apply on this PC.</p>
       </header>
+      <label class="pass-field">
+        <strong>Game Telemetry Passphrase</strong>
+        <small>Copy it from Options &gt; Comms, FOIP, VR &amp; Head Tracking. Paste it here. The field stays masked. Update it if you regenerate the passphrase in-game.</small>
+        <input type="password" id="set-passphrase" autocomplete="off" spellcheck="false" maxlength="128" placeholder="Paste passphrase">
+        <span class="pass-row">
+          <button type="button" class="ghost" id="save-passphrase">Save passphrase</button>
+          <button type="button" class="ghost" id="clear-passphrase">Clear</button>
+          <span class="meta" id="passphrase-state">Not set</span>
+        </span>
+      </label>
       <label class="check">
         <input type="checkbox" id="set-danger">
         <span>
@@ -136,7 +147,7 @@
   </dialog>
 
   <p class="toast" id="toast" role="status" aria-live="polite"></p>
-  <script src="/static/app.js?v=4" defer></script>
-  <script src="/static/mfd.js?v=4" defer></script>
+  <script src="/static/app.js?v=5" defer></script>
+  <script src="/static/mfd.js?v=5" defer></script>
 </body>
 </html>

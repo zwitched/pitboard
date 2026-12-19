@@ -11,7 +11,15 @@ from collections import deque
 
 import grpc
 
-from pitboard.grpc_link import CHANNEL_OPTIONS, DynamicClient, Unsupported, friendly_rpc
+from pitboard.grpc_link import (
+    ACTION_RATE_LIMIT_S,
+    CHANNEL_OPTIONS,
+    HOLD_MS_MAX,
+    DynamicClient,
+    Unsupported,
+    friendly_rpc,
+)
+from pitboard.passphrase import PassphraseError, parse_passphrase
 from pitboard.messages import merge_sections, message_to_dict
 from pitboard.normalize import extract_events, load_field_map, normalize
 from pitboard.recording import SessionRecorder
@@ -71,6 +79,8 @@ class Hub:
         self._bcast: asyncio.Task | None = None
         self._nonces: dict[str, tuple[str, float]] = {}
         self._hits: deque = deque()
+        self._action_at: dict[str, float] = {}
+        self._session_cancel = asyncio.Event()
 
     async def start(self) -> None:
         if self.mock:
@@ -137,6 +147,8 @@ class Hub:
                     "restart_required": self.settings.lan_enabled != self.lan_active,
                     "record_error": self.recorder.error,
                     "record_path": str(self.recorder.path) if self.recorder.path else None,
+                    "passphrase_set": bool(self.settings.telemetry_passphrase),
+                    "needs_passphrase": (not self.mock) and not self.settings.telemetry_passphrase,
                 },
             }
         )
@@ -153,7 +165,7 @@ class Hub:
         if self.schema is None:
             await self._set_link(
                 "no_schema",
-                "Extract the schema from your StarCitizen.exe, or start Pitboard with --mock.",
+                "No telemetry schema is loaded. The bundled 5.0.0 schema should be present, or start Pitboard with --mock.",
             )
             await self._sleep_forever()
             return
@@ -166,6 +178,17 @@ class Hub:
             return
         delay = 0.4
         while not self._stopping:
+            if not self.mock and not self.settings.telemetry_passphrase:
+                await self._set_link(
+                    "needs_passphrase",
+                    "Paste the Game Telemetry Passphrase from Options > Comms, FOIP, VR & Head Tracking.",
+                )
+                self._session_cancel.clear()
+                try:
+                    await asyncio.wait_for(self._session_cancel.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             try:
                 await self._session()
                 delay = 0.4
@@ -173,8 +196,12 @@ class Hub:
                 raise
             except Exception as exc:
                 log.debug("telemetry session ended", exc_info=exc)
-                message = friendly_rpc(exc)
+                message = friendly_rpc(exc, passphrase_set=bool(self.settings.telemetry_passphrase))
                 kind = "schema_mismatch" if "decode" in message.lower() or "schema" in message.lower() else "offline"
+                if "passphrase" in message.lower() or "unauthenticated" in message.lower():
+                    kind = "unauthenticated"
+                elif "rate-limiting" in message.lower():
+                    kind = "rate_limited"
                 await self._set_link(kind, message)
             if self._stopping:
                 break
@@ -190,7 +217,7 @@ class Hub:
         refresh: asyncio.Task | None = None
         try:
             await asyncio.wait_for(channel.channel_ready(), timeout=2.0)
-            client = DynamicClient(channel, self.schema)
+            client = DynamicClient(channel, self.schema, passphrase="" if self.mock else self.settings.telemetry_passphrase)
             self._client = client
             self.actions_supported = client.has("ListTriggerableActions") and client.has("TriggerGameAction")
             if self.actions_supported:
@@ -203,7 +230,10 @@ class Hub:
                 self._ingest(frame)
             await self._set_link("offline", "The game closed the telemetry stream.")
         except asyncio.TimeoutError:
-            await self._set_link("offline", "Game telemetry port is closed.")
+            await self._set_link(
+                "offline",
+                "Game telemetry port is closed. Turn on Game Telemetry in the game, then spawn your character.",
+            )
         finally:
             if refresh is not None:
                 refresh.cancel()
@@ -227,7 +257,7 @@ class Hub:
                 self.actions_error = str(exc)
                 return
             except Exception as exc:
-                message = friendly_rpc(exc)
+                message = friendly_rpc(exc, passphrase_set=bool(self.settings.telemetry_passphrase) or self.mock)
                 if "does not implement" in message:
                     self.actions_supported = False
                     self.actions = []
@@ -353,14 +383,21 @@ class Hub:
         if not self.actions_supported:
             raise HubError(409, "This game build does not accept commands.")
         try:
-            hold = max(0, min(int(hold_ms or 0), 10_000))
+            hold = max(0, min(int(hold_ms or 0), HOLD_MS_MAX))
         except (TypeError, ValueError):
             hold = 0
+        if hold and action.get("holdable") is False:
+            raise HubError(409, "That command cannot be held.")
+        now = time.monotonic()
+        last = self._action_at.get(name)
+        if last is not None and now - last < ACTION_RATE_LIMIT_S:
+            raise HubError(429, "That command was sent too recently. Wait 200 ms.")
+        self._action_at[name] = now
         try:
-            accepted, message = await self._client.trigger(name, hold)
+            accepted, message, status = await self._client.trigger(name, hold)
         except Exception as exc:
-            raise HubError(502, friendly_rpc(exc)) from exc
-        result = {"ok": bool(accepted), "message": message, "name": name}
+            raise HubError(502, friendly_rpc(exc, passphrase_set=bool(self.settings.telemetry_passphrase) or self.mock)) from exc
+        result = {"ok": bool(accepted), "message": message, "name": name, "status": status}
         for extension in self.extensions:
             try:
                 extension.on_action(name, result)
@@ -371,7 +408,14 @@ class Hub:
         return result
 
     def update_settings(self, patch: dict) -> dict:
-        allowed = {"allow_dangerous_actions", "lan_enabled", "record", "regenerate_token"}
+        allowed = {
+            "allow_dangerous_actions",
+            "lan_enabled",
+            "record",
+            "regenerate_token",
+            "telemetry_passphrase",
+            "clear_passphrase",
+        }
         unknown = set(patch) - allowed
         if unknown:
             raise HubError(400, "Unknown settings.")
@@ -388,6 +432,21 @@ class Hub:
                 raise HubError(400, "record must be true or false.")
             self.settings.record = patch["record"]
             self.recorder.set_enabled(self.settings.record)
+        passphrase_changed = False
+        if "telemetry_passphrase" in patch:
+            try:
+                parsed = parse_passphrase(patch.get("telemetry_passphrase"))
+            except PassphraseError as exc:
+                raise HubError(400, str(exc)) from exc
+            if parsed != self.settings.telemetry_passphrase:
+                self.settings.telemetry_passphrase = parsed
+                passphrase_changed = True
+        if patch.get("clear_passphrase") is True:
+            if self.settings.telemetry_passphrase:
+                self.settings.telemetry_passphrase = ""
+                passphrase_changed = True
+        elif patch.get("clear_passphrase") not in (None, False):
+            raise HubError(400, "clear_passphrase must be true.")
         regenerated = False
         if patch.get("regenerate_token") is True:
             self.settings.access_token = secrets.token_urlsafe(32)
@@ -395,12 +454,21 @@ class Hub:
         elif patch.get("regenerate_token") not in (None, False):
             raise HubError(400, "regenerate_token must be true.")
         self.settings.save()
+        if passphrase_changed:
+            self._session_cancel.set()
+            channel = self._channel
+            if channel is not None:
+                asyncio.create_task(self._drop_channel(channel))
         self._dirty = True
         view = self.snapshot()["settings"]
         if regenerated:
             view = dict(view)
             view["access_token"] = self.settings.access_token
         return view
+
+    async def _drop_channel(self, channel) -> None:
+        with contextlib.suppress(Exception):
+            await channel.close()
 
 
 def _default_field_map(settings: Settings):

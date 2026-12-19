@@ -127,8 +127,10 @@ function buildMfd() {
   const exit = el("button", { type: "button", class: "mfd-mini", id: "mfd-exit", title: "Back to the board" }, ["BOARD"]);
   exit.addEventListener("click", () => showBoardTab("cockpit"));
 
+  const rotateBoard = el("button", { type: "button", class: "mfd-mini", id: "mfd-rotate-board" }, ["BOARD"]);
+  rotateBoard.addEventListener("click", () => showBoardTab("cockpit"));
   root.replaceChildren(
-    el("div", { class: "mfd-rotate" }, [el("p", {}, ["ROTATE TO LANDSCAPE"])]),
+    el("div", { class: "mfd-rotate" }, [el("p", {}, ["ROTATE TO LANDSCAPE"]), rotateBoard]),
     el("div", { class: "mfd", id: "mfd" }, [
       el("header", { class: "mfd-top" }, [
         el("div", { class: "mfd-ship" }, [
@@ -137,7 +139,7 @@ function buildMfd() {
         ]),
         el("span", { class: "mfd-chip on", id: "mfd-mode" }, ["--"]),
         el("div", { class: "mfd-chips", id: "mfd-pwr" }, ["PWR", "WPN", "THR", "SHLD", "COOL"].map((label) => chip(label))),
-        el("div", { class: "mfd-chips mfd-chips-2", id: "mfd-sys" }, ["QDRV", "RADR", "PROX", "MIT", "MISL"].map((label) => chip(label))),
+        el("div", { class: "mfd-chips mfd-chips-2", id: "mfd-sys" }, ["QDRV", "RADR", "PROX", "HIT", "MISL"].map((label) => chip(label))),
         el("div", { class: "mfd-status" }, [
           el("span", { class: "mfd-bars", id: "mfd-bars" }, [el("i"), el("i"), el("i"), el("i")]),
           el("span", { class: "mfd-dot", id: "mfd-game" }, ["GAME"]),
@@ -248,6 +250,8 @@ function buildFlightPage() {
           stateRow("GEAR", "mfd-st-gear"),
           stateRow("FLIGHT", "mfd-st-flight"),
           stateRow("HULL", "mfd-st-hull"),
+          stateRow("QT", "mfd-st-qt"),
+          stateRow("QT ETA", "mfd-st-eta"),
         ]),
       ]),
       el("div", { class: "mfd-cell mfd-ifcs" }, [
@@ -324,7 +328,7 @@ function pageInfo(page) {
     return el("div", { class: "mfd-big-list" }, keys.map(([k, id]) => el("div", { class: "mfd-bigkv" }, [el("span", { class: "k" }, [k]), el("span", { class: "v", id }, ["--"])])));
   }
   if (page === "NET") {
-    const keys = [["LINK", "mfd-n-link"], ["RATE", "mfd-n-fps"], ["FRAMES", "mfd-n-frames"], ["SCHEMA", "mfd-n-schema"], ["TARGET", "mfd-n-target"], ["LAN", "mfd-n-lan"], ["CONTROL", "mfd-n-ctl"]];
+    const keys = [["LINK", "mfd-n-link"], ["RATE", "mfd-n-fps"], ["FRAMES", "mfd-n-frames"], ["SCHEMA", "mfd-n-schema"], ["TARGET", "mfd-n-target"], ["LAN", "mfd-n-lan"], ["CONTROL", "mfd-n-ctl"], ["GAME FPS", "mfd-n-gfps"], ["PING", "mfd-n-ping"], ["SHARD", "mfd-n-shard"]];
     return el("div", { class: "mfd-state-grid wide" }, keys.map(([k, id]) => el("div", { class: "mfd-kv" }, [el("span", { class: "k" }, [k]), el("span", { class: "v", id }, ["--"])])));
   }
   if (page === "MENU") {
@@ -582,7 +586,10 @@ function paintFlight(next) {
   setText("mfd-st-gear", t.landing_gear == null ? "--" : t.landing_gear ? "DEPLOYED" : "RETRACTED");
   const flight = [t.vtol ? "VTOL" : null, t.decoupled == null ? null : t.decoupled ? "DECOUPLED" : "COUPLED"].filter(Boolean).join(" · ");
   setText("mfd-st-flight", flight || "--");
-  setText("mfd-st-hull", m.hull && m.hull.ratio != null ? pct(m.hull.ratio) : "--");
+    setText("mfd-st-hull", m.hull && m.hull.ratio != null ? pct(m.hull.ratio) : "--");
+  const qt = ship.quantum_travel || {};
+  setText("mfd-st-qt", qt.state ? String(qt.state).toUpperCase() : "--");
+  setText("mfd-st-eta", qt.eta || qt.destination || "--");
 
   let active = 0;
   let known = 0;
@@ -625,7 +632,7 @@ function paintPages(next) {
   } else if (mfd.page === "WPN") {
     const w = ship.weapons || {};
     setText("mfd-w-ready", w.ready == null ? "--" : w.total == null ? String(w.ready) : `${w.ready}/${w.total}`);
-    setText("mfd-w-group", w.group == null ? "--" : String(w.group));
+    setText("mfd-w-group", w.preset || (w.group == null ? "--" : String(w.group)));
     setText("mfd-w-gimbal", w.gimbals_locked == null ? "--" : w.gimbals_locked ? "LOCKED" : "FREE");
   } else if (mfd.page === "CM") {
     const cm = ship.countermeasures || {};
@@ -639,6 +646,10 @@ function paintPages(next) {
     setText("mfd-n-target", next.grpc_target || "--");
     setText("mfd-n-lan", next.settings && next.settings.lan_active ? "ON · UNENCRYPTED" : "OFF");
     setText("mfd-n-ctl", localControl ? "THIS PC" : "REMOTE");
+    const debug = next.session && next.session.debug;
+    setText("mfd-n-gfps", debug && debug.fps != null ? `${Math.round(debug.fps)} FPS` : "--");
+    setText("mfd-n-ping", debug && debug.ping_ms != null ? `${Math.round(debug.ping_ms)} MS` : "--");
+    setText("mfd-n-shard", debug && (debug.shard_name || debug.shard_id) ? String(debug.shard_name || debug.shard_id).toUpperCase() : "--");
   }
   if (MFD_PAGE_BUTTONS[mfd.page]) paintMfdButtonLights(next);
 }
@@ -671,28 +682,47 @@ function paintChrome(next) {
   const mode = (ship.mode || "").toUpperCase();
   setText("mfd-ship", (ship.name || ship.model || "NO SHIP").toUpperCase());
   const role = next.character && next.character.crew_role;
-  const seat = role ? role.toUpperCase() : ship.aboard ? "ABOARD" : ship.aboard === false ? "NOT ABOARD" : "--";
-  setText("mfd-seat", next.mock ? `${seat} · PRACTICE SIM` : seat);
+  const seatName = next.character && next.character.seat_name;
+  const seat = [role, seatName].filter(Boolean).join(" · ") || (ship.aboard ? "ABOARD" : ship.aboard === false ? "NOT ABOARD" : "--");
+  setText("mfd-seat", next.mock ? `${seat} · PRACTICE SIM` : String(seat).toUpperCase());
   setText("mfd-mode", mode || "--");
   $("mfd-mode").classList.toggle("on", Boolean(mode));
 
-  // Power chips: the highest allocation is filled; zero is dim; missing is dim.
+  const lamps = ship.annunciators || {};
+  const lampClass = (key, fallback) => {
+    const lamp = lamps[key];
+    if (!lamp) return fallback;
+    if (lamp.tone === "major") return "bad";
+    if (lamp.tone === "minor") return "lit";
+    if (lamp.tone === "nominal") return "on";
+    return "off";
+  };
   const alloc = { WPN: power.weapons, THR: power.engines, SHLD: power.shields };
   const numeric = Object.entries(alloc).filter(([, v]) => typeof v === "number");
   const top = numeric.length ? numeric.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : null;
+  const pwrMap = { PWR: "pwr", WPN: "wpn", THR: "thr", SHLD: "shld", COOL: "cool" };
   for (const node of document.querySelectorAll("#mfd-pwr .mfd-chip")) {
     const label = node.dataset.chip;
     let state = "off";
-    if (label === "PWR") state = power.main == null ? "off" : power.main ? "" : "bad";
-    else if (label === "COOL") state = "off";
+    if (lamps[pwrMap[label]]) state = lampClass(pwrMap[label], "off");
+    else if (label === "PWR") state = power.main == null ? "off" : power.main ? "" : "bad";
+    else if (label === "COOL") state = power.groups && power.groups.coolers ? "on" : "off";
     else {
       const v = alloc[label];
       state = v == null ? "off" : label === top ? "on" : (v === false || v === 0) ? "off" : "";
     }
     node.className = `mfd-chip ${state}`.trim();
+    node.dataset.flash = lamps[pwrMap[label]] && lamps[pwrMap[label]].flashing ? "true" : "false";
   }
-  const sys = { QDRV: mode ? mode.includes("NAV") : null, RADR: null, PROX: t.proximity_assist, MIT: null, MISL: null };
+  const sysMap = { QDRV: "qdrv", RADR: "radr", PROX: "prox", HIT: "hit", MISL: "misl" };
+  const sys = { QDRV: mode ? mode.includes("NAV") : null, RADR: null, PROX: t.proximity_assist, HIT: null, MISL: null };
   for (const node of document.querySelectorAll("#mfd-sys .mfd-chip")) {
+    const key = sysMap[node.dataset.chip];
+    if (lamps[key]) {
+      node.className = `mfd-chip ${lampClass(key, "off")}`.trim();
+      node.dataset.flash = lamps[key].flashing ? "true" : "false";
+      continue;
+    }
     const v = sys[node.dataset.chip];
     node.className = `mfd-chip ${v == null ? "off" : v ? "lit" : ""}`.trim();
   }

@@ -338,6 +338,8 @@ class MockTelemetryServer:
                 item.category = action["category"]
                 item.label = action["label"]
                 item.available = True
+                if hasattr(item, "holdable"):
+                    item.holdable = bool(action.get("holdable"))
             return message
 
         async def trigger(request, context):
