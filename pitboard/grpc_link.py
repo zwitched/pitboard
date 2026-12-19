@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from google.protobuf.descriptor import FieldDescriptor
 
+from pitboard.passphrase import PASSPHRASE_HINT, bearer_metadata
 from pitboard.safety import classify_action, is_dangerous, prettify_action
 from pitboard.schema_loader import LoadedSchema
 
@@ -34,10 +35,30 @@ class Unsupported(RuntimeError):
     pass
 
 
+TRIGGER_STATUS = {
+    0: ("TRIGGER_GAME_ACTION_STATUS_UNSPECIFIED", False, "The game did not report a result."),
+    1: ("TRIGGER_GAME_ACTION_STATUS_OK", True, "accepted"),
+    2: ("TRIGGER_GAME_ACTION_STATUS_UNKNOWN_ACTION", False, "The game does not know that command."),
+    3: ("TRIGGER_GAME_ACTION_STATUS_MAP_INACTIVE", False, "That command map is not active."),
+    4: ("TRIGGER_GAME_ACTION_STATUS_RATE_LIMITED", False, "That command was sent too recently."),
+    5: ("TRIGGER_GAME_ACTION_STATUS_FAILED", False, "The game could not run that command."),
+    6: ("TRIGGER_GAME_ACTION_STATUS_HOLD_NOT_ALLOWED", False, "That command cannot be held."),
+    7: ("TRIGGER_GAME_ACTION_STATUS_FILTERED", False, "The game is blocking that command right now."),
+}
+_STATUS_BY_NAME = {name: (number, ok, text) for number, (name, ok, text) in TRIGGER_STATUS.items()}
+
+HOLD_MS_MAX = 10_000
+ACTION_RATE_LIMIT_S = 0.2
+
+
 class DynamicClient:
-    def __init__(self, channel, schema: LoadedSchema):
+    def __init__(self, channel, schema: LoadedSchema, passphrase: str = ""):
         self.channel = channel
         self.schema = schema
+        self.passphrase = passphrase
+
+    def metadata(self) -> tuple[tuple[str, str], ...]:
+        return bearer_metadata(self.passphrase)
 
     def has(self, name: str) -> bool:
         return name in self.schema.methods
@@ -60,7 +81,7 @@ class DynamicClient:
                 request_serializer=request_cls.SerializeToString,
                 response_deserializer=response_cls.FromString,
             )
-            async for frame in call(request):
+            async for frame in call(request, metadata=self.metadata()):
                 yield frame
             return
         call = self.channel.unary_unary(
@@ -68,7 +89,7 @@ class DynamicClient:
             request_serializer=request_cls.SerializeToString,
             response_deserializer=response_cls.FromString,
         )
-        yield await call(request)
+        yield await call(request, metadata=self.metadata())
 
     async def list_actions(self) -> list[dict]:
         if not self.has("ListTriggerableActions"):
@@ -80,10 +101,10 @@ class DynamicClient:
             request_serializer=request_cls.SerializeToString,
             response_deserializer=response_cls.FromString,
         )
-        response = await call(request_cls())
+        response = await call(request_cls(), metadata=self.metadata())
         return actions_from_message(response)
 
-    async def trigger(self, action_name: str, hold_ms: int) -> tuple[bool, str]:
+    async def trigger(self, action_name: str, hold_ms: int) -> tuple[bool, str, str]:
         if not self.has("TriggerGameAction"):
             raise Unsupported("This game build does not accept commands.")
         method = self.schema.methods["TriggerGameAction"]
@@ -95,7 +116,7 @@ class DynamicClient:
             request_serializer=request_cls.SerializeToString,
             response_deserializer=response_cls.FromString,
         )
-        response = await call(request)
+        response = await call(request, metadata=self.metadata())
         return interpret_trigger_response(response)
 
 
@@ -120,7 +141,7 @@ def build_trigger_request(method, action_name: str, hold_ms: int):
         raise Unsupported("TriggerGameAction has no action name field in this schema.")
     setattr(message, name_field.name, action_name)
     if hold_field is not None and hold_ms:
-        setattr(message, hold_field.name, int(hold_ms))
+        setattr(message, hold_field.name, min(int(hold_ms), HOLD_MS_MAX))
     return message
 
 
@@ -157,12 +178,14 @@ def _action_from_submessage(message) -> dict | None:
         available = bools["available"]
     elif "enabled" in bools:
         available = bools["enabled"]
+    holdable = bool(bools.get("holdable"))
     return {
         "name": name,
         "label": label[:80],
         "group": classify_action(name, category),
         "dangerous": is_dangerous(name) or is_dangerous(label),
         "available": available,
+        "holdable": holdable,
     }
 
 
@@ -182,6 +205,7 @@ def actions_from_message(message) -> list[dict]:
                                 "group": classify_action(item),
                                 "dangerous": is_dangerous(item),
                                 "available": True,
+                                "holdable": False,
                             }
                         )
             elif field.is_repeated and field.message_type:
@@ -203,26 +227,58 @@ def actions_from_message(message) -> list[dict]:
     return deduped
 
 
-def interpret_trigger_response(message) -> tuple[bool, str]:
+def _status_from_value(field, value) -> tuple[int, str, bool, str] | None:
+    if field.type == FieldDescriptor.TYPE_ENUM:
+        number = int(value)
+        named = field.enum_type.values_by_number.get(number)
+        name = named.name if named is not None else ""
+        if number in TRIGGER_STATUS:
+            _label, ok, text = TRIGGER_STATUS[number]
+            return number, name or TRIGGER_STATUS[number][0], ok, text
+        if name in _STATUS_BY_NAME:
+            mapped, ok, text = _STATUS_BY_NAME[name]
+            return mapped, name, ok, text
+        return number, name or str(number), False, "The game rejected that command."
+    if field.type in _INTS:
+        number = int(value)
+        if number in TRIGGER_STATUS:
+            name, ok, text = TRIGGER_STATUS[number]
+            return number, name, ok, text
+    if isinstance(value, str) and value in _STATUS_BY_NAME:
+        number, ok, text = _STATUS_BY_NAME[value]
+        return number, value, ok, text
+    return None
+
+
+def interpret_trigger_response(message) -> tuple[bool, str, str]:
     accepted = None
     detail = ""
+    status_name = ""
     for field in message.DESCRIPTOR.fields:
         if field.is_repeated or field.message_type:
             continue
         value = getattr(message, field.name)
         lowered = field.name.lower()
-        if field.type == FieldDescriptor.TYPE_BOOL and lowered in {"accepted", "success", "ok"}:
+        if lowered == "status":
+            parsed = _status_from_value(field, value)
+            if parsed is not None:
+                _number, status_name, accepted, fallback = parsed
+                if not detail:
+                    detail = fallback
+        elif field.type == FieldDescriptor.TYPE_BOOL and lowered in {"accepted", "success", "ok"}:
             if field.has_presence and not message.HasField(field.name):
                 continue
             accepted = bool(value)
         elif field.type == FieldDescriptor.TYPE_STRING and lowered in {"message", "detail", "reason", "error"} and value:
             detail = str(value)[:200]
     if accepted is None:
-        return True, detail or "sent"
-    return accepted, detail or ("accepted" if accepted else "rejected by the game")
+        return True, detail or "sent", status_name
+    if detail:
+        return accepted, detail, status_name
+    return accepted, ("accepted" if accepted else "rejected by the game"), status_name
 
 
-def friendly_rpc(exc: Exception) -> str:
+def friendly_rpc(exc: Exception, *, passphrase_set: bool = False) -> str:
     import grpc
 
     code = getattr(exc, "code", None)
@@ -232,8 +288,23 @@ def friendly_rpc(exc: Exception) -> str:
         details_fn = getattr(exc, "details", None)
         if callable(details_fn):
             details = details_fn() or ""
+        if status == grpc.StatusCode.UNAUTHENTICATED:
+            return PASSPHRASE_HINT + " If you regenerated the passphrase in-game, paste the new one in Settings."
+        if status == grpc.StatusCode.RESOURCE_EXHAUSTED:
+            return (
+                "The game is rate-limiting telemetry after a burst of wrong passphrases. "
+                "Wait a second, then reconnect with the current Game Telemetry Passphrase."
+            )
         if status == grpc.StatusCode.UNAVAILABLE:
-            return "Game telemetry port is closed."
+            if not passphrase_set:
+                return (
+                    "The game telemetry service is unavailable. It may have no passphrase yet, "
+                    "or the port is closed. Turn on Game Telemetry, copy the passphrase, and paste it in Settings."
+                )
+            return (
+                "The game telemetry service is unavailable. Confirm Game Telemetry is on, "
+                "the passphrase is set in-game, and the local port is open."
+            )
         if status == grpc.StatusCode.UNIMPLEMENTED:
             return "This game build does not implement that call."
         label = status.name.replace("_", " ").lower()

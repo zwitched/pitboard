@@ -232,13 +232,16 @@ function linkLabel(link) {
     no_schema: "No schema",
     refused: "Refused",
     schema_mismatch: "Schema",
+    needs_passphrase: "Passphrase",
+    unauthenticated: "Passphrase",
+    rate_limited: "Wait",
     idle: "Idle",
   }[link] || link;
 }
 
 function showGuide(next) {
   const guide = $("guide");
-  const blocks = ["offline", "schema", "refused", "mismatch"];
+  const blocks = ["offline", "schema", "refused", "mismatch", "passphrase"];
   for (const name of blocks) $(`guide-${name}`).hidden = true;
   if (next.link === "live") {
     guide.hidden = true;
@@ -246,7 +249,10 @@ function showGuide(next) {
   }
   guide.hidden = false;
   if (next.link === "no_schema") $("guide-schema").hidden = false;
-  else if (next.link === "refused") {
+  else if (next.link === "needs_passphrase" || next.link === "unauthenticated") {
+    $("guide-passphrase").hidden = false;
+    if (next.detail) $("guide-passphrase-detail").textContent = next.detail;
+  } else if (next.link === "refused") {
     $("guide-refused").hidden = false;
     $("guide-refused-detail").textContent = next.detail || "";
   } else if (next.link === "schema_mismatch") {
@@ -285,6 +291,7 @@ function buildCharacter() {
     el("div", { class: "hero", id: "hero" }),
     el("div", { class: "stat-grid", id: "vitals" }),
     el("div", { class: "env-grid", id: "env" }),
+    el("div", { class: "context-grid", id: "player-context" }),
   );
   const heroKeys = ["health", "oxygen", "heart_rate"];
   const vitalKeys = ["hunger", "thirst", "balance", "radiation", "intoxication"];
@@ -315,12 +322,45 @@ function paintCharacter(next) {
   const character = next.character;
   $("posture").textContent = character.posture_label || "No posture yet";
   $("location").textContent = character.location || "Location unknown";
-  $("role").textContent = character.crew_role || "";
+  const roleBits = [character.crew_role, character.seat_name, character.operator_mode].filter(Boolean);
+  $("role").textContent = roleBits.join(" · ");
   const pos = character.position;
   $("position").textContent = pos
     ? `X ${Math.round(pos.x)}   Y ${Math.round(pos.y)}   Z ${Math.round(pos.z)}`
-    : "Position not in this frame";
+    : character.jurisdiction
+      ? `Law ${character.jurisdiction}`
+      : character.player_name || "";
   for (const [key, metric] of Object.entries(character.metrics || {})) paintMetric(key, metric);
+  paintPlayerContext(character, next.session);
+}
+
+function contextTile(label, value) {
+  return el("article", { class: "metric" }, [
+    el("h3", { class: "name" }, [label]),
+    el("p", { class: "val compact" }, [value == null || value === "" ? "—" : String(value)]),
+  ]);
+}
+
+function paintPlayerContext(character, session) {
+  const root = $("player-context");
+  if (!root) return;
+  const contract = character.tracked_contract || {};
+  const debug = session && session.debug;
+  const tiles = [
+    ["aUEC", character.uec_display],
+    ["CrimeStat", character.crime_stat == null ? null : String(character.crime_stat)],
+    ["Armistice", character.armistice_zone == null ? null : character.armistice_zone ? "Yes" : "No"],
+    ["Operator", character.operator_mode],
+    ["Seat", character.seat_name],
+    ["Contract", contract.title],
+    ["Objective", contract.objective],
+  ];
+  if (debug) {
+    tiles.push(["FPS", debug.fps == null ? null : String(Math.round(debug.fps))]);
+    tiles.push(["Ping", debug.ping_ms == null ? null : `${Math.round(debug.ping_ms)} ms`]);
+    tiles.push(["Shard", debug.shard_name || debug.shard_id]);
+  }
+  root.replaceChildren(...tiles.map(([label, value]) => contextTile(label, value)));
 }
 
 function buildShip() {
@@ -335,6 +375,8 @@ function buildShip() {
       el("p", { class: "meta", id: "aboard" }, [""]),
     ]),
     el("div", { class: "ship-stats", id: "ship-stats" }),
+    el("div", { class: "annunciators", id: "annunciators" }),
+    el("article", { class: "card", id: "quantum-card" }, [el("h3", {}, ["Quantum travel"])]),
     el("div", { id: "rose" }),
     el("div", { class: "split" }, [
       el("article", { class: "card", id: "power-card" }, [el("h3", {}, ["Power"])]),
@@ -368,6 +410,8 @@ function paintShip(next) {
   $("ship-mode").textContent = bits.join(" · ");
   $("aboard").textContent = ship.aboard === false ? "Not aboard — last ship snapshot" : ship.aboard ? "Aboard" : "";
   for (const [key, metric] of Object.entries(ship.metrics || {})) paintMetric(key, metric);
+  paintAnnunciators(ship.annunciators);
+  paintQuantum(ship.quantum_travel, ship.master_mode_spooled);
   paintShields(ship.shields, ship.metrics.hull);
   paintPower(ship.power);
   paintCm(ship.countermeasures);
@@ -420,19 +464,67 @@ function faceNode(key) {
   ]);
 }
 
+function paintAnnunciators(lamps) {
+  const root = $("annunciators");
+  if (!root) return;
+  const keys = [
+    ["pwr", "PWR"], ["wpn", "WPN"], ["thr", "THR"], ["shld", "SHLD"], ["cool", "COOL"],
+    ["qdrv", "QDRV"], ["radr", "RADR"], ["prox", "PROX"], ["hit", "HIT"], ["misl", "MISL"],
+  ];
+  root.replaceChildren();
+  for (const [key, label] of keys) {
+    const lamp = lamps && lamps[key];
+    const node = el("span", { class: "annun", "data-tone": lamp ? lamp.tone : "off", "data-flash": lamp && lamp.flashing ? "true" : "false" }, [label]);
+    root.append(node);
+  }
+}
+
+function paintQuantum(quantum, spooled) {
+  const card = $("quantum-card");
+  if (!card) return;
+  const title = card.querySelector("h3") || el("h3", {}, ["Quantum travel"]);
+  if (!quantum) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const spool = quantum.spool_ratio == null ? "—" : `${Math.round(quantum.spool_ratio * 100)}%`;
+  const calib = quantum.calibration_ratio == null ? "—" : `${Math.round(quantum.calibration_ratio * 100)}%`;
+  card.replaceChildren(
+    title,
+    el("p", { class: "big compact" }, [quantum.state || "—"]),
+    el("p", { class: "meta" }, [`Spool ${spool} · Cal ${calib}`]),
+    el("p", { class: "meta" }, [`Dest ${quantum.destination || "—"}`]),
+    el("p", { class: "meta" }, [`ETA ${quantum.eta || "—"} · ${quantum.distance || "—"}`]),
+    el("p", { class: "meta" }, [`Master mode ${spooled == null ? "—" : spooled ? "spooled" : "spooling"}`]),
+  );
+}
+
 function paintPower(power) {
   const card = $("power-card");
-  const rows = [
-    ["engines", "Engines"],
-    ["weapons", "Weapons"],
-    ["shields", "Shields"],
-  ];
   const keep = card.querySelector("h3");
   card.replaceChildren(keep);
-  for (const [key, label] of rows) {
-    const value = power[key];
-    const ratio = typeof value === "number" && value <= 1 ? value : null;
-    const text = value == null ? "—" : ratio == null ? String(value) : `${Math.round(ratio * 100)}%`;
+  const groups = power.groups && Object.keys(power.groups).length
+    ? [
+        ["powerplants", "Plants"],
+        ["engines", "Engines"],
+        ["weapons", "Weapons"],
+        ["coolers", "Coolers"],
+        ["life_support", "Life"],
+        ["gravity_generators", "Gravity"],
+        ["sensors", "Sensors"],
+        ["shield_generators", "Shields"],
+        ["shield_emitters", "Emitters"],
+      ]
+    : [
+        ["engines", "Engines"],
+        ["weapons", "Weapons"],
+        ["shields", "Shields"],
+      ];
+  for (const [key, label] of groups) {
+    const value = (power.groups && key in power.groups) ? power.groups[key] : power[key];
+    const ratio = typeof value === "boolean" ? (value ? 1 : 0) : typeof value === "number" && value <= 1 ? value : null;
+    const text = value == null ? "—" : typeof value === "boolean" ? (value ? "on" : "off") : ratio == null ? String(value) : `${Math.round(ratio * 100)}%`;
     const bar = el("div", { class: "bar" }, [el("i")]);
     if (ratio != null) bar.querySelector("i").style.transform = `scaleX(${ratio})`;
     card.append(el("div", { class: "power-row" }, [el("span", {}, [label]), bar, el("span", {}, [text])]));
@@ -457,13 +549,17 @@ function paintWeapons(weapons) {
   const title = card.querySelector("h3");
   const ready = weapons.ready == null ? "—" : weapons.total == null ? String(weapons.ready) : `${weapons.ready} / ${weapons.total}`;
   const gimbals = weapons.gimbals_locked == null ? "Gimbals —" : weapons.gimbals_locked ? "Gimbals locked" : "Gimbals free";
-  card.replaceChildren(
+  const kids = [
     title,
     el("p", { class: "big" }, [ready]),
     el("p", { class: "meta" }, ["Ready"]),
-    el("p", { class: "meta" }, [`Group ${weapons.group == null ? "—" : weapons.group}`]),
+    el("p", { class: "meta" }, [`Group ${weapons.preset || (weapons.group == null ? "—" : weapons.group)}`]),
     el("p", { class: "meta" }, [gimbals]),
-  );
+  ];
+  for (const item of weapons.items || []) {
+    kids.push(el("p", { class: "meta" }, [`${item.ready ? "RDY" : "—"} ${item.name}`]));
+  }
+  card.replaceChildren(...kids);
 }
 
 function paintToggles(toggles) {
@@ -640,7 +736,7 @@ function cockpitButton(spec, action, armed) {
   if (dangerous && !armed) button.disabled = true;
   if (dangerous) {
     bindHold(button, HOLD_MS, () => sendAction(action.name, true), { touchNone: true });
-  } else if (spec.holdable) {
+  } else if (spec.holdable || action.holdable) {
     bindHoldable(button, action);
   } else if (guarded) {
     bindHold(button, HOLD_MS, () => sendAction(action.name, false), { touchNone: true });
@@ -659,7 +755,7 @@ function paintCockpit(next) {
     next.actions_supported,
     next.actions_error,
     [...listed.keys()],
-    [...listed.values()].map((action) => [action.name, action.dangerous, action.available]),
+    [...listed.values()].map((action) => [action.name, action.dangerous, action.available, action.holdable]),
   ]);
   if (signature !== cockpitSig) {
     cockpitSig = signature;
@@ -725,7 +821,7 @@ function paintActions(next) {
   const signature = JSON.stringify([
     localControl,
     next.settings && next.settings.allow_dangerous_actions,
-    (next.actions || []).map((action) => [action.name, action.label, action.group, action.dangerous, action.available]),
+    (next.actions || []).map((action) => [action.name, action.label, action.group, action.dangerous, action.available, action.holdable]),
     next.actions_error,
     next.actions_supported,
   ]);
@@ -868,6 +964,8 @@ function bindChrome() {
   $("set-record").addEventListener("change", () => saveSetting({ record: $("set-record").checked }));
   $("regen-token").addEventListener("click", regenerate);
   $("copy-link").addEventListener("click", copyLink);
+  $("save-passphrase").addEventListener("click", savePassphrase);
+  $("clear-passphrase").addEventListener("click", clearPassphrase);
 }
 
 async function saveSetting(patch) {
@@ -887,7 +985,8 @@ function paintSettings(next) {
   $("set-danger").checked = Boolean(settings.allow_dangerous_actions);
   $("set-lan").checked = Boolean(settings.lan_enabled);
   $("set-record").checked = Boolean(settings.record);
-  for (const id of ["set-danger", "set-lan", "set-record", "regen-token"]) {
+  $("passphrase-state").textContent = settings.passphrase_set ? "Saved on this PC" : "Not set";
+  for (const id of ["set-danger", "set-lan", "set-record", "regen-token", "set-passphrase", "save-passphrase", "clear-passphrase"]) {
     $(id).disabled = !localControl;
   }
   $("settings-scope").textContent = localControl
@@ -925,6 +1024,29 @@ async function loadShare() {
     }
   } catch (_err) {
     $("share-block").hidden = true;
+  }
+}
+
+async function savePassphrase() {
+  if (!localControl) return;
+  const value = $("set-passphrase").value;
+  try {
+    await api("/api/settings", { telemetry_passphrase: value });
+    $("set-passphrase").value = "";
+    toast("Passphrase saved");
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function clearPassphrase() {
+  if (!localControl) return;
+  try {
+    await api("/api/settings", { clear_passphrase: true });
+    $("set-passphrase").value = "";
+    toast("Passphrase cleared");
+  } catch (err) {
+    toast(err.message);
   }
 }
 

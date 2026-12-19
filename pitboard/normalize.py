@@ -584,6 +584,10 @@ def _countermeasures(leaves: list[Leaf], used: set[str]) -> dict:
 
 
 def normalize(raw: dict, *, field_map: dict[str, str] | None = None, events: list | None = None) -> dict:
+    from pitboard.official import looks_official, normalize_official
+
+    if looks_official(raw or {}):
+        return normalize_official(raw or {}, events=events)
     field_map = field_map or {}
     root = raw or {}
     leaves = collect_leaves(root)
@@ -738,6 +742,10 @@ def normalize(raw: dict, *, field_map: dict[str, str] | None = None, events: lis
 
 
 def extract_events(frame: dict) -> list[dict]:
+    from pitboard.official import extract_official_events, looks_official
+
+    if looks_official(frame or {}):
+        return extract_official_events(frame or {})
     found: list[dict] = []
 
     def walk(node, path: str) -> None:

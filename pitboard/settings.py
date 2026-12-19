@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from pitboard.passphrase import PassphraseError, parse_passphrase
 from pitboard.paths import app_home
 
 DEFAULT_PILOT = "LighterBurrito"
@@ -53,6 +54,7 @@ class Settings:
     port: int = DEFAULT_PORT
     grpc_target: str = DEFAULT_GRPC
     record: bool = False
+    telemetry_passphrase: str = ""
     path: Path | None = None
 
     def bind_host(self) -> str:
@@ -69,6 +71,7 @@ class Settings:
             "port": self.port,
             "grpc_target": self.grpc_target,
             "record": self.record,
+            "telemetry_passphrase": self.telemetry_passphrase,
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps(payload, indent=2) + "\n"
@@ -135,5 +138,9 @@ def load_settings(home: Path | None = None) -> Settings:
     except SettingsError:
         settings.grpc_target = DEFAULT_GRPC
     settings.record = bool(raw.get("record", False))
+    try:
+        settings.telemetry_passphrase = parse_passphrase(raw.get("telemetry_passphrase", ""))
+    except PassphraseError:
+        settings.telemetry_passphrase = ""
     settings.save()
     return settings

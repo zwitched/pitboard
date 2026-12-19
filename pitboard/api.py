@@ -21,9 +21,10 @@ from pitboard.hub import Hub, HubError
 from pitboard.netpolicy import host_header_allowed, is_loopback_peer, origin_matches_host
 from pitboard.paths import web_dir
 from pitboard.recording import SessionRecorder
-from pitboard.schema_loader import SchemaError, load_schema
+from pitboard.passphrase import PassphraseError, parse_passphrase
+from pitboard.schema_loader import SchemaError, load_official, load_schema
 from pitboard.settings import Settings, load_settings, parse_loopback_target, parse_port
-from pitboard.paths import extracted_desc_candidates
+from pitboard.paths import live_schema_candidates
 
 log = logging.getLogger("pitboard")
 WS_AUTH_TIMEOUT = 3.0
@@ -33,15 +34,19 @@ CSP = (
     "form-action 'self'"
 )
 _TOKEN_RE = re.compile(r"(token=)[^&\s\"']+", re.I)
+_BEARER_RE = re.compile(r"(authorization:\s*Bearer\s+)\S+", re.I)
 
 
 class TokenRedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = _TOKEN_RE.sub(r"\1***", record.msg)
+            record.msg = _BEARER_RE.sub(r"\1***", _TOKEN_RE.sub(r"\1***", record.msg))
         if record.args:
             args = record.args if isinstance(record.args, tuple) else (record.args,)
-            record.args = tuple(_TOKEN_RE.sub(r"\1***", item) if isinstance(item, str) else item for item in args)
+            record.args = tuple(
+                _BEARER_RE.sub(r"\1***", _TOKEN_RE.sub(r"\1***", item)) if isinstance(item, str) else item
+                for item in args
+            )
         return True
 
 
@@ -164,8 +169,15 @@ def create_app(
     port: int | None = None,
     grpc_target: str | None = None,
     mock_fps: float = 17.0,
+    passphrase: str | None = None,
 ) -> FastAPI:
     settings = load_settings(home)
+    if passphrase is not None:
+        try:
+            settings.telemetry_passphrase = parse_passphrase(passphrase)
+        except PassphraseError as exc:
+            raise SchemaError(str(exc)) from exc
+        settings.save()
     if port is not None:
         settings.port = parse_port(port)
         settings.save()
@@ -177,14 +189,22 @@ def create_app(
     schema_error = ""
     if not mock:
         chosen = schema_path
+        source = "override" if chosen is not None else ""
         if chosen is None and discover_schema:
-            for candidate in extracted_desc_candidates(home):
+            for candidate, candidate_source in live_schema_candidates(home):
                 if candidate.is_file():
                     chosen = candidate
+                    source = candidate_source
                     break
         if chosen is not None:
             try:
-                schema = load_schema(chosen, source="extracted")
+                schema = load_schema(chosen, source=source or "override")
+            except SchemaError as exc:
+                schema_error = str(exc)
+                log.error("%s", exc)
+        elif discover_schema:
+            try:
+                schema = load_official()
             except SchemaError as exc:
                 schema_error = str(exc)
                 log.error("%s", exc)

@@ -12,6 +12,7 @@ import uvicorn
 from pitboard import __version__
 from pitboard.api import create_app, install_log_filters
 from pitboard.paths import app_home
+from pitboard.passphrase import PassphraseError, parse_passphrase
 from pitboard.settings import SettingsError, load_settings, parse_loopback_target, parse_port
 
 
@@ -25,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--local", action="store_true", help="Listen on 127.0.0.1 only and save that choice.")
     parser.add_argument("--port", type=int, default=None, help="Dashboard port (default 9477).")
     parser.add_argument("--grpc", default=None, help="Loopback game target, default 127.0.0.1:2942.")
-    parser.add_argument("--schema", default=None, help="Path to an extracted telemetry.desc.")
+    parser.add_argument("--schema", default=None, help="Path to a telemetry.desc. Default is the bundled 5.0.0 schema.")
+    parser.add_argument("--passphrase", default=None, help="Game Telemetry Passphrase. Also PITBOARD_PASSPHRASE.")
     parser.add_argument("--home", default=None, help="Folder for settings and session logs.")
     parser.add_argument("--record", action="store_true", help="Append a JSONL session log under the home folder.")
     parser.add_argument("--open", action="store_true", help="Open the dashboard in a browser.")
@@ -56,8 +58,12 @@ def main(argv: list[str] | None = None) -> int:
             settings.grpc_target = parse_loopback_target(args.grpc)
         if args.record:
             settings.record = True
+        env_pass = __import__("os").environ.get("PITBOARD_PASSPHRASE")
+        chosen_pass = args.passphrase if args.passphrase is not None else env_pass
+        if chosen_pass is not None:
+            settings.telemetry_passphrase = parse_passphrase(chosen_pass)
         settings.save()
-    except SettingsError as exc:
+    except (SettingsError, PassphraseError) as exc:
         print(exc, file=sys.stderr)
         return 2
 
@@ -72,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         bind_host=settings.bind_host(),
         port=settings.port,
         grpc_target=None if args.grpc is None else settings.grpc_target,
+        passphrase=None,
     )
     url = f"http://127.0.0.1:{settings.port}/"
     print(f"Pitboard {__version__}  {url}")
@@ -80,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Mode      practice range (synthetic telemetry, not the game)")
     else:
         print(f"Game      {settings.grpc_target}")
+        print(f"Passphrase {'set' if settings.telemetry_passphrase else 'not set — paste it in Settings'}")
     if settings.lan_enabled:
         print("LAN       ON  — unencrypted. Anyone with the link can open the board.")
         print("          Hazardous commands still only work from this PC.")
